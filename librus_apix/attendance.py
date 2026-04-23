@@ -38,6 +38,7 @@ from collections import defaultdict
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import datetime
+from logging import getLogger
 from typing import Any, Dict, List, Optional, Tuple
 
 from aiohttp import ClientSession
@@ -46,6 +47,8 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 from librus_apix.client import Client
 from librus_apix.exceptions import ArgumentError, ParseError
 from librus_apix.helpers import no_access_check
+
+logger = getLogger(__name__)
 
 
 @dataclass
@@ -259,7 +262,13 @@ def get_gateway_attendance(client: Client) -> List[Tuple[Tuple[str, str], str, s
     _attendance = []
     for a in attendances:
         type_id = a["Type"]["Id"]
-        type_data = tuple(types[str(type_id)].values())
+        type_id_str = str(type_id)
+        if type_id_str not in types:
+            logger.debug(f"Unknown attendance type: {type_id} — {a['Type']['Url']}")
+            type_entry = {"short": "?", "name": f"Unknown ({type_id})"}
+        else:
+            type_entry = types[type_id_str]
+        type_data = tuple(type_entry.values())
         lesson_number = a["LessonNo"]
         semester = a["Semester"]
 
