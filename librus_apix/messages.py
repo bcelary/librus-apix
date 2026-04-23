@@ -51,6 +51,9 @@ from librus_apix.exceptions import ParseError
 from librus_apix.helpers import no_access_check
 from dataclasses import dataclass
 import re
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -247,12 +250,19 @@ def parse_sent(message_soup: BeautifulSoup) -> List[Message]:
     hasAttachment = False
     soup = message_soup.find("table", attrs={"class": "decorated stretch"})
     if soup is None:
+        logger.error("parse_sent(): Could not find table with class 'decorated stretch'")
         raise ParseError("Error in parsing messages.")
     tbody = soup.find("tbody")
     if not isinstance(tbody, Tag):
+        logger.error("parse_sent(): Could not find tbody element")
         raise ParseError("Error in parsing messages (tbody).")
     tds = tbody.find_all("tr", attrs={"class": ["line0", "line1"]})
+    logger.debug(f"parse_sent(): found {len(tds)} rows in tbody")
+    if not tds:
+        logger.debug("parse_sent(): No message rows found")
+        return []
     if tds[0].text.strip() == "Brak wiadomości":
+        logger.debug("parse_sent(): No messages indicator detected")
         return []
     for td in tds:
         hasAttachment = False
@@ -290,18 +300,27 @@ def parse(message_soup: BeautifulSoup) -> List[Message]:
     hasAttachment = False
     soup = message_soup.find("table", attrs={"class": "decorated stretch"})
     if soup is None:
+        logger.error("Could not find table with class 'decorated stretch'")
         raise ParseError("Error in parsing messages.")
     tbody = soup.find("tbody")
     if not isinstance(tbody, Tag):
+        logger.error("Could not find tbody element")
         raise ParseError("Error in parsing messages (tbody).")
     tds = tbody.find_all("tr", attrs={"class": ["line0", "line1"]})
+    logger.debug(f"parse(): found {len(tds)} rows in tbody")
+    if not tds:
+        logger.debug("No message rows found")
+        return []
     if tds[0].text.strip() == "Brak wiadomości":
+        logger.debug("No messages indicator detected")
         return []
     for td in tds:
         unread = False
         hasAttachment = False
         message_data: List[Tag] = td.find_all("td")
+        logger.debug(f"Row has {len(message_data)} columns: {[td.name for td in message_data[:3]]}")
         if len(message_data) < 6:
+            logger.error(f"Message data has only {len(message_data)} elements, expected at least 6. Content: {td.text[:100]}")
             raise ParseError("Message data has less than 6 elements")
         _tick, attachment, author, title, date, _trash = message_data[:6]
         if attachment.find("img"):
@@ -363,12 +382,34 @@ def get_received(client: Client, page: int) -> List[Message]:
         List[Message]: A list of received Message objects.
     """
     payload = {
-        "numer_strony105": page,
-        "porcjowanie_pojemnik105": "105",
+        "numer_strony5": page,
+        "porcjowanie_pojemnik5": "5",
     }
+    logger.debug(f"Fetching received messages, page {page}, payload: {payload}, url: {client.MESSAGE_URL}")
     response = client.post(client.MESSAGE_URL, data=payload)
     soup = no_access_check(BeautifulSoup(response.text, "lxml"))
+
+    # Debug: check if table exists
+    table = soup.find("table", attrs={"class": "decorated stretch"})
+    logger.debug(f"Found table: {table is not None}")
+    if table:
+        tbody = table.find("tbody")
+        logger.debug(f"Found tbody: {tbody is not None}")
+        if tbody:
+            trs = tbody.find_all("tr", attrs={"class": ["line0", "line1"]})
+            logger.debug(f"Found {len(trs)} message rows")
+            if trs:
+                first_row_text = trs[0].text.strip()
+                logger.debug(f"First row text: {first_row_text[:100]}")
+    else:
+        # Try to find any tables
+        all_tables = soup.find_all("table")
+        logger.debug(f"All tables on page: {len(all_tables)}")
+        for i, t in enumerate(all_tables[:3]):
+            logger.debug(f"Table {i}: class={t.get('class')}")
+
     received_msgs = parse(soup)
+    logger.debug(f"Parsed {len(received_msgs)} messages")
     return received_msgs
 
 
@@ -384,10 +425,32 @@ def get_sent(client: Client, page: int) -> List[Message]:
         List[Message]: A list of sent Message objects.
     """
     payload = {
-        "numer_strony105": page,
-        "porcjowanie_pojemnik105": "105",
+        "numer_strony6": page,
+        "porcjowanie_pojemnik6": "6",
     }
+    logger.debug(f"Fetching sent messages, page {page}, payload: {payload}, url: {client.SEND_MESSAGE_URL}")
     response = client.post(client.SEND_MESSAGE_URL, data=payload)
     soup = no_access_check(BeautifulSoup(response.text, "lxml"))
+
+    # Debug: check if table exists
+    table = soup.find("table", attrs={"class": "decorated stretch"})
+    logger.debug(f"Found table: {table is not None}")
+    if table:
+        tbody = table.find("tbody")
+        logger.debug(f"Found tbody: {tbody is not None}")
+        if tbody:
+            trs = tbody.find_all("tr", attrs={"class": ["line0", "line1"]})
+            logger.debug(f"Found {len(trs)} message rows")
+            if trs:
+                first_row_text = trs[0].text.strip()
+                logger.debug(f"First row text: {first_row_text[:100]}")
+    else:
+        # Try to find any tables
+        all_tables = soup.find_all("table")
+        logger.debug(f"All tables on page: {len(all_tables)}")
+        for i, t in enumerate(all_tables[:3]):
+            logger.debug(f"Table {i}: class={t.get('class')}")
+
     received_msgs = parse_sent(soup)
+    logger.debug(f"Parsed {len(received_msgs)} sent messages")
     return received_msgs
