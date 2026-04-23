@@ -264,8 +264,8 @@ def get_gateway_attendance(client: Client) -> List[Tuple[Tuple[str, str], str, s
         type_id = a["Type"]["Id"]
         type_id_str = str(type_id)
         if type_id_str not in types:
-            logger.debug(f"Unknown attendance type: {type_id} — {a['Type']['Url']}")
-            type_entry = {"short": "?", "name": f"Unknown ({type_id})"}
+            logger.debug("Unknown attendance type: %s — %s", type_id, a["Type"]["Url"])
+            type_entry = {"short": "?", "name": "Unknown (%s)" % type_id}
         else:
             type_entry = types[type_id_str]
         type_data = tuple(type_entry.values())
