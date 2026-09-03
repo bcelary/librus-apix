@@ -45,15 +45,23 @@ from librus_apix.helpers import no_access_check
 @dataclass
 class Event:
     """
-    Represents an event in the schedule.
+    Represents an event in the schedule (Librus "terminarz").
+
+    The terminarz only ever carries *events* — teacher absences, cancelled
+    lessons, tests, trips, school-wide notices — never regular timetable
+    lessons. Since a 2026 Librus markup change the event details live in the
+    cell text (``Category:<br/>key: value`` lines), not a ``title=`` attribute.
 
     Attributes:
-        title (str): The title of the event.
-        subject (str): The subject of the event.
-        data (dict): Additional data associated with the event.
-        day (str): The day on which the event occurs.
-        number (Union[int, str]): The number associated with the event.
-        hour (str): The hour at which the event occurs.
+        title (str): The event detail — the cell text lines after the first,
+            joined with a space (e.g. "Nauczyciel: Kowalska Anna").
+        subject (str): The event *category*, taken from the first cell line with
+            any trailing colon stripped (e.g. "Nieobecność", "Odwołane
+            zajęcia", "Sprawdzian"). It is the event type, not a school subject.
+        data (dict): "key: value" pairs parsed from the remaining cell lines.
+        day (str): The day of the month on which the event occurs.
+        number (Union[int, str]): Lesson number if the event names one, else "".
+        hour (str): "HH:MM" start time if the event names one, else "".
         href (str): 'prefix'/'suffix' joined with a slash (this should be reworked...).
     """
 
@@ -97,17 +105,50 @@ def schedule_detail(client: Client, prefix: str, detail_url: str) -> Dict[str, s
     return schedule
 
 
-def _parse_title_into_pairs(title: str) -> Dict[str, str]:
-    additional_data = {}
-    pairs = [pair.split(":", 1) for pair in title.split("<br />")]
-    for pair in pairs:
-        if len(pair) != 2:
-            additional_data[pair[0].strip()] = "unknown"
-            continue
-        key, val = pair
-        additional_data[key.strip()] = val.strip()
+def _cell_lines(td: Tag) -> List[str]:
+    """Return the cell's text as a list of non-empty lines, splitting on <br>."""
+    for br in td.find_all("br"):
+        br.replace_with("\n")
+    text = td.get_text().replace("\xa0", " ")
+    return [line.strip() for line in text.split("\n") if line.strip()]
 
-    return additional_data
+
+def _parse_event_cell(lines: List[str]) -> tuple[str, str, Dict[str, str]]:
+    """Split a schedule cell's text lines into (category, detail, data).
+
+    category -- first line, trailing ':' stripped ("Nieobecność", "Sprawdzian").
+    detail   -- remaining lines joined with a space.
+    data     -- {key: value} for remaining lines shaped "Key: value".
+    """
+    if not lines:
+        return "", "", {}
+    category = lines[0].rstrip(":").strip()
+    rest = lines[1:]
+    detail = " ".join(rest)
+    data: Dict[str, str] = {}
+    for line in rest:
+        if ":" in line:
+            key, val = line.split(":", 1)
+            key, val = key.strip(), val.strip()
+            if key and val:
+                data[key] = val
+    return category, detail, data
+
+
+_NUMBER_RE = re.compile(r"(?:nr lekcji|godzina lekcyjna|lekcj[ai] nr)\s*:?\s*(\d+)", re.I)
+_HOUR_RE = re.compile(r"\b([0-2]?\d:[0-5]\d)\b")
+
+
+def _event_href(td: Tag) -> str:
+    """Extract 'prefix/suffix' from the cell's onclick=location.href='...'."""
+    onclick = td.attrs.get("onclick", "")
+    if "'" not in onclick:
+        return ""
+    parts = onclick.split("'")
+    if len(parts) < 2:
+        return ""
+    path = parts[1].strip("/").split("/")  # ['terminarz', 'szczegoly_wolne', '123']
+    return "/".join(path[1:]) if len(path) >= 2 else ""
 
 
 def get_schedule(
@@ -136,64 +177,29 @@ def get_schedule(
     if len(days) < 1:
         raise ParseError("Error in parsing days of the schedule.")
     for day in days:
+        number_div = day.find("div", attrs={"class": "kalendarz-numer-dnia"})
         try:
-            d = int(day.find("div", attrs={"class": "kalendarz-numer-dnia"}).text)
-        except:
+            d = int(number_div.text)
+        except (AttributeError, ValueError):
             raise ParseError("Error while parsing day number")
-        if include_empty == True:
+        if include_empty is True:
             schedule[d] = []
-        tr: List[Tag] = day.find_all("tr")
-        for event in tr:
-            td = event.find("td")
+        for row in day.find_all("tr"):
+            td = row.find("td")
             if td is None or isinstance(td, NavigableString):
                 continue
-            title = td.attrs.get("title", "Nauczyciel: unknown<br />Opis: unknown")
-            additional_data = _parse_title_into_pairs(title)
-            subject = "unspecified"
-            span = td.find("span")
-            if span is not None:
-                subject = span.text
-                span.extract()
-
-            delimeter = "###"
-            for line in td.select("br"):
-                line.replaceWith(delimeter)
-            data = (
-                td.text.replace("\xa0", " ")
-                .replace(", ", "")
-                .replace("\n", "")
-                .strip()
-                .split(delimeter)
+            lines = _cell_lines(td)
+            if not lines:
+                continue
+            category, detail, data = _parse_event_cell(lines)
+            joined = " ".join(lines)
+            number_match = _NUMBER_RE.search(joined)
+            number: Union[int, str] = int(number_match.group(1)) if number_match else ""
+            hour_match = _HOUR_RE.search(joined)
+            hour = hour_match.group(1) if hour_match else ""
+            schedule[d].append(
+                Event(detail, category, data, str(d), number, hour, _event_href(td))
             )
-            if subject == "unspecified":
-                subject = data[0]
-            if len(data) >= 2:
-                title = data[1]
-            else:
-                title = data[0]
-
-            number = "unknown"
-            hour = "unknown"
-            number_td = event.find("td")
-            if number_td is None or isinstance(number_td, NavigableString):
-                raise ParseError("Error while parsing td_number schedule.")
-            try:
-                number = int(
-                    re.findall(r": ?[0-99]?[0-99]", number_td.text)[0].replace(": ", "")
-                )
-            except ValueError:
-                hour = re.findall(r" ?[0-2]?[0-9]:?[0-5]?[0-9]", number_td.text)[0]
-            except IndexError:
-                pass
-            onclick = number_td.attrs.get("onclick", "'")
-            href = onclick.split("'")[1].split("/")
-            if len(href) >= 2:
-                href = "/".join(href[2:])
-            else:
-                href = ""
-
-            event = Event(title, subject, additional_data, str(d), number, hour, href)
-            schedule[d].append(event)
     return schedule
 
 

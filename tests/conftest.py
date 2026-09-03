@@ -20,6 +20,20 @@ def pytest_addoption(parser):
     )
 
 
+def _mock_reachable(url: str) -> bool:
+    from urllib.parse import urlparse
+    import socket
+
+    parsed = urlparse(url)
+    host = parsed.hostname or "localhost"
+    port = parsed.port or 80
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 @pytest.fixture(scope="session")
 def client(request) -> Client:
     token_key = request.config.getoption("token")
@@ -27,6 +41,11 @@ def client(request) -> Client:
     if token_key is None:
         token: Token = Token(API_Key="what:ever")
         base = request.config.getoption("mock_url")
+        if not _mock_reachable(base):
+            pytest.skip(
+                f"mock server not reachable at {base}; pass --token or --mock_url "
+                "(offline tests in tests/*_offline.py and test_schedule.py run without it)"
+            )
         grades = base + "/grades.html"
         timetable = base + "/timetable.html"
         messages = base + "/messages.html"

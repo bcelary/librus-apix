@@ -279,7 +279,7 @@ def parse_sent(message_soup: BeautifulSoup) -> List[Message]:
             href = author_a.attrs.get("href", "")
             href = _sanitize_href(href)
         author = author.text
-        title = title.text
+        title = title.text.strip()
         date = date.text
         m = Message(author, title, date, href, unread, hasAttachment)
         msgs.append(m)
@@ -338,7 +338,7 @@ def parse(message_soup: BeautifulSoup) -> List[Message]:
             href = _sanitize_href(href)
 
         author = author.text
-        title = title.text
+        title = title.text.strip()
         date = date.text
         m = Message(author, title, date, href, unread, hasAttachment)
         msgs.append(m)

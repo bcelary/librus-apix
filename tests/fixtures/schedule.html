@@ -1,0 +1,45 @@
+<!--
+  Anonymised, hand-written fixture for librus_apix.schedule.get_schedule.
+  Mirrors the Librus "terminarz" markup as of the 2026 change: event details
+  live in the <td> text as "Category:<br/>key: value" lines, there is no
+  title= attribute and no separate lesson-number cell for most events.
+-->
+<html>
+  <body>
+    <div class="kalendarz-container">
+
+      <div class="kalendarz-dzien">
+        <div class="kalendarz-numer-dnia">2</div>
+        <table>
+          <tr>
+            <td class="no-border-left no-border-right"
+                onclick="location.href='/terminarz/szczegoly_wolne/111222'"
+                style="background-color: #FF7878; ">Nieobecno&#347;&#263;:<br/>Nauczyciel: Kowalska Anna</td>
+          </tr>
+          <tr>
+            <td class="no-border-left no-border-right" style="background-color: #6A9604; ">
+              Odwo&#322;ane zaj&#281;cia<br/>Jan Nowak na lekcji nr: 3 (J&#281;zyk angielski)
+            </td>
+          </tr>
+        </table>
+      </div>
+
+      <div class="kalendarz-dzien">
+        <div class="kalendarz-numer-dnia">5</div>
+        <table>
+          <tr>
+            <td class="no-border-left no-border-right"
+                onclick="location.href='/terminarz/szczegoly/333444'"
+                style="background-color: #C0FFC0; ">Sprawdzian:<br/>Przedmiot: Matematyka<br/>Nr lekcji: 4</td>
+          </tr>
+        </table>
+      </div>
+
+      <div class="kalendarz-dzien">
+        <div class="kalendarz-numer-dnia">10</div>
+        <table></table>
+      </div>
+
+    </div>
+  </body>
+</html>
