@@ -32,8 +32,24 @@ from dataclasses import dataclass
 from bs4 import BeautifulSoup, Tag
 from librus_apix.client import Client
 from librus_apix.helpers import no_access_check
-from librus_apix.exceptions import ParseError
+from librus_apix.exceptions import ParseError, ViewDisabledError
 import re
+
+_VIEW_DISABLED_MARKER = "wyłączony przez administratora szkoły"
+
+
+def _check_view_enabled(soup: BeautifulSoup) -> None:
+    """Raise ViewDisabledError if the school turned the completed-lessons view off.
+
+    Librus then serves an "Informacja" box reading
+    "Ten widok został wyłączony przez administratora szkoły." instead of the
+    results table, so parsing would otherwise just yield an empty list.
+    """
+    box = soup.select_one("div.container-background")
+    if box is not None and _VIEW_DISABLED_MARKER in box.get_text():
+        raise ViewDisabledError(
+            "The 'Zrealizowane lekcje' view is disabled by the school administrator."
+        )
 
 
 @dataclass
@@ -89,6 +105,7 @@ def get_max_page_number(client: Client, date_from: str, date_to: str) -> int:
     soup = no_access_check(
         BeautifulSoup(client.post(client.COMPLETED_LESSONS_URL, data=data).text, "lxml")
     )
+    _check_view_enabled(soup)
     try:
         pages = soup.select_one("div.pagination > span")
         if not pages:
@@ -201,6 +218,7 @@ def get_completed(
     soup = no_access_check(
         BeautifulSoup(client.post(client.COMPLETED_LESSONS_URL, data=data).text, "lxml")
     )
+    _check_view_enabled(soup)
 
     lines = soup.select('table[class="decorated"] > tbody > tr')
     completed_lessons = list(map(_create_lesson, lines))

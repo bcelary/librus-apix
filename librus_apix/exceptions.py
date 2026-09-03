@@ -9,6 +9,7 @@ Exceptions:
     - ParseError: Raised when there is an error parsing data.
     - DateError: Raised for errors related to date handling.
     - MaintananceError: Raised when the API is under maintenance.
+    - ViewDisabledError: Raised when a Librus view has been disabled by the school admin.
 """
 
 
@@ -37,4 +38,10 @@ class DateError(Exception):
 
 
 class MaintananceError(Exception):
+    pass
+
+
+class ViewDisabledError(Exception):
+    """The requested Librus view was switched off by the school administrator."""
+
     pass
