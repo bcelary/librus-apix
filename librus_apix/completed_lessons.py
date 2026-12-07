@@ -7,6 +7,7 @@ Classes:
 Functions:
     - get_max_page_number: Retrieves the maximum page number for completed lessons within a specified date range.
     - get_completed: Retrieves completed lessons within a specified date range and page number.
+    - is_view_restricted: Tells whether the school limited the view to lessons with external materials.
 
 Usage:
 ```python
@@ -36,17 +37,39 @@ from librus_apix.exceptions import ParseError, ViewDisabledError
 import re
 
 _VIEW_DISABLED_MARKER = "wyłączony przez administratora szkoły"
+# Present only in the partial variant, where Librus still lists the lessons
+# whose teachers attached external materials (links, e-Tablice).
+_VIEW_RESTRICTED_MARKER = "zostaną zaprezentowane tylko realizacje"
+
+
+def _view_state(soup: BeautifulSoup) -> str:
+    """Return "enabled", "restricted" or "disabled" for a completed-lessons page.
+
+    Librus shows one of two notices when a school turns the view off:
+    - fully off: "Ten widok został wyłączony przez administratora szkoły."
+      and no results table;
+    - restricted: "Widok realizacji materiału nauczania został wyłączony przez
+      Administratora szkoły. Poniżej zostaną zaprezentowane tylko realizacje,
+      dla których ..." followed by the (filtered) results table.
+    Both sit inside the page's single div.container-background, next to the
+    filter form, and the capitalisation of "administratora" varies, so match
+    case-insensitively against the whole page text.
+    """
+    text = soup.get_text(" ", strip=True).lower()
+    if _VIEW_DISABLED_MARKER not in text:
+        return "enabled"
+    if _VIEW_RESTRICTED_MARKER in text:
+        return "restricted"
+    return "disabled"
 
 
 def _check_view_enabled(soup: BeautifulSoup) -> None:
     """Raise ViewDisabledError if the school turned the completed-lessons view off.
 
-    Librus then serves an "Informacja" box reading
-    "Ten widok został wyłączony przez administratora szkoły." instead of the
-    results table, so parsing would otherwise just yield an empty list.
+    A restricted view still lists some lessons, so it does not raise; use
+    is_view_restricted() to tell it apart from a fully enabled one.
     """
-    box = soup.select_one("div.container-background")
-    if box is not None and _VIEW_DISABLED_MARKER in box.get_text():
+    if _view_state(soup) == "disabled":
         raise ViewDisabledError(
             "The 'Zrealizowane lekcje' view is disabled by the school administrator."
         )
@@ -80,6 +103,40 @@ class Lesson:
     date: str
 
 
+def _fetch_page(client: Client, date_from: str, date_to: str, page: int) -> BeautifulSoup:
+    data = {
+        "data1": date_from,
+        "data2": date_to,
+        "filtruj_id_przedmiotu": -1,
+        "numer_strony1001": page,
+        "porcjowanie_pojemnik1001": 1001,
+    }
+    return no_access_check(
+        BeautifulSoup(client.post(client.COMPLETED_LESSONS_URL, data=data).text, "lxml")
+    )
+
+
+def is_view_restricted(client: Client, date_from: str, date_to: str) -> bool:
+    """
+    Tells whether the school restricted the completed-lessons view.
+
+    When restricted, Librus lists only lessons whose teachers attached external
+    materials, so get_completed() returns a subset of the lessons in range.
+
+    Returns:
+        bool: True for a restricted view, False for a fully enabled one.
+
+    Raises:
+        ViewDisabledError: If the school turned the view off entirely.
+    """
+    state = _view_state(_fetch_page(client, date_from, date_to, 0))
+    if state == "disabled":
+        raise ViewDisabledError(
+            "The 'Zrealizowane lekcje' view is disabled by the school administrator."
+        )
+    return state == "restricted"
+
+
 def get_max_page_number(client: Client, date_from: str, date_to: str) -> int:
     """
     Retrieves the maximum page number for completed lessons within a specified date range.
@@ -95,16 +152,7 @@ def get_max_page_number(client: Client, date_from: str, date_to: str) -> int:
     Raises:
         ParseError: If there is an error while trying to retrieve the maximum page number.
     """
-    data = {
-        "data1": date_from,
-        "data2": date_to,
-        "filtruj_id_przedmiotu": -1,
-        "numer_strony1001": 0,
-        "porcjowanie_pojemnik1001": 1001,
-    }
-    soup = no_access_check(
-        BeautifulSoup(client.post(client.COMPLETED_LESSONS_URL, data=data).text, "lxml")
-    )
+    soup = _fetch_page(client, date_from, date_to, 0)
     _check_view_enabled(soup)
     try:
         pages = soup.select_one("div.pagination > span")
@@ -207,17 +255,7 @@ def get_completed(
 
     """
 
-    data = {
-        "data1": date_from,
-        "data2": date_to,
-        "filtruj_id_przedmiotu": -1,
-        "numer_strony1001": page,
-        "porcjowanie_pojemnik1001": 1001,
-    }
-    completed_lessons = []
-    soup = no_access_check(
-        BeautifulSoup(client.post(client.COMPLETED_LESSONS_URL, data=data).text, "lxml")
-    )
+    soup = _fetch_page(client, date_from, date_to, page)
     _check_view_enabled(soup)
 
     lines = soup.select('table[class="decorated"] > tbody > tr')

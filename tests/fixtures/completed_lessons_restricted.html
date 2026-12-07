@@ -1,0 +1,29 @@
+<!--
+  Anonymised fixture: the "Zrealizowane lekcje" (completed lessons) view when
+  the school administrator has restricted it to lessons with external
+  materials. The notice sits in a warning box inside the filter form (which
+  shares the page's only div.container-background), with "Administratora"
+  capitalised, and the results table is empty here.
+-->
+<html>
+  <body>
+    <div class="container">
+      <div class="container-background">
+        <form action="/zrealizowane_lekcje" id="formPrzegladanieRealizacji" method="POST">
+          <table class="decorated filters medium center">
+            <tbody>
+              <tr><th>Zakres dat</th><td><input name="data1" value="2026-11-30"/> - <input name="data2" value="2026-12-07"/></td></tr>
+              <tr><th>Przedmiot</th><td><select name="filtruj_id_przedmiotu"><option value="-1" selected="selected">Wszystkie</option></select></td></tr>
+            </tbody>
+          </table>
+          <div class="warning-box medium">
+            <div class="warning-content">
+              <p>Widok realizacji materia&#322;u nauczania zosta&#322; wy&#322;&#261;czony przez Administratora szko&#322;y. Poni&#380;ej zostan&#261; zaprezentowane tylko realizacje, dla kt&oacute;rych nauczyciele udost&#281;pnili zasoby do zewn&#281;trznych materia&#322;&oacute;w edukacyjnych takich jak np. odno&#347;niki do zewn&#281;trznych stron, czy e-Tablice z lekcji.</p>
+            </div>
+          </div>
+          <div><p class="msgEmptyTable">Brak lekcji</p></div>
+        </form>
+      </div>
+    </div>
+  </body>
+</html>
