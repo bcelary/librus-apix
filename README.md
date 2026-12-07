@@ -110,9 +110,19 @@ for attendance in first_semester:
 ```py
 from librus_apix.attendance import get_subject_frequency
 
-freq = get_subject_frequency(client)
+freq = get_subject_frequency(client, semester=1)
 for subject, f in freq.items():
-  print(f"{f}%")
+  print(f"{subject}: {f}%")
+```
+
+### Getting raw per-subject attendance counts
+```py
+from librus_apix.attendance import get_subject_attendance, PRESENT_SYMBOLS
+
+counts = get_subject_attendance(client, semester=1)
+for subject, symbols in counts.items():
+  present = sum(n for s, n in symbols.items() if s in PRESENT_SYMBOLS)
+  print(subject, present, sum(symbols.values()))
 ```
 
 ### Getting the attendance frequency

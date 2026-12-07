@@ -8,6 +8,8 @@ Functions:
     - get_detail: Retrieves attendance details from a specific URL suffix.
     - get_gateway_attendance: Retrieves attendance data from the Librus gateway API.
     - get_attendance_frequency: Calculates attendance frequency for each semester and overall.
+    - get_subject_attendance: Counts gateway attendance records (presences included) per subject.
+    - get_subject_frequency: Calculates attendance percentage per subject.
     - get_attendance: Retrieves attendance records from Librus based on specified sorting criteria.
 
 Usage:
@@ -115,40 +117,57 @@ def get_detail(client: Client, detail_url: str) -> Dict[str, str]:
     return details
 
 
-async def _get_subject_attendance(
-    client, start: Optional[datetime] = None, end: Optional[datetime] = None
-):
-    types = {
-        "1": "nb",
-        "2": "sp",
-        "3": "u",
-        "4": "zw",
-        "100": "ob",
-        "1266": "wy",
-        "2022": "k",
-        "2829": "sz",
-    }
+GATEWAY_ATTENDANCE_TYPES: Dict[str, Dict[str, str]] = {
+    "1": {"short": "nb", "name": "Nieobecność"},
+    "2": {"short": "sp", "name": "Spóźnienie"},
+    "3": {"short": "u", "name": "Nieobecność uspr."},
+    "4": {"short": "zw", "name": "Zwolnienie"},
+    "100": {"short": "ob", "name": "Obecność"},
+    "1266": {"short": "wy", "name": "Wycieczka"},
+    "2022": {"short": "k", "name": "Konkurs szkolny"},
+    "2829": {"short": "sz", "name": "Szkolenie"},
+}
+"""Gateway attendance type id -> short symbol and Polish name."""
 
-    client.refresh_oauth()
-    attendances = client.get(client.GATEWAY_API_ATTENDANCE).json()["Attendances"]
+PRESENT_SYMBOLS = frozenset({"ob", "sp", "wy", "k", "sz"})
+"""Symbols that count as attending the lesson (late, school trip, school
+contest and training included). Everything else (nb, u, zw) is an absence."""
 
-    if start is not None or end is not None:
-        filtered = []
-        for a in attendances:
+ABSENT_SYMBOLS = frozenset({"nb", "u", "zw"})
+
+
+def _gateway_symbol(type_id: Any) -> str:
+    entry = GATEWAY_ATTENDANCE_TYPES.get(str(type_id))
+    if entry is None:
+        logger.debug("Unknown attendance type: %s", type_id)
+        return "?"
+    return entry["short"]
+
+
+def _filter_records(
+    records: List[dict],
+    semester: Optional[int] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> List[dict]:
+    filtered = []
+    for a in records:
+        if semester is not None and int(a["Semester"]) != semester:
+            continue
+        if start is not None or end is not None:
             date = datetime.strptime(a["Date"], "%Y-%m-%d")
             if start is not None and date < start:
                 continue
             if end is not None and date > end:
                 continue
-            filtered.append(a)
-        attendances = filtered
+        filtered.append(a)
+    return filtered
 
-    cookies = client._session.cookies
-    headers = client._session.headers
+
+async def _resolve_lesson_subjects(client: Client, lesson_ids) -> Dict[Any, str]:
+    """Map each gateway lesson id to its subject name (one request per unique
+    lesson and per unique subject)."""
     base_url = client.BASE_URL
-
-    lesson_cache = {}
-    subject_cache = {}
 
     async def req(session: ClientSession, url: str, retries=5, delay=0.5):
         for attempt in range(retries):
@@ -156,63 +175,100 @@ async def _get_subject_attendance(
                 async with session.get(url) as response:
                     response.raise_for_status()
                     return await response.json()
-            except:
+            except Exception:
                 if attempt == retries - 1:
                     raise
                 await asyncio.sleep(delay * (2**attempt))
 
-    async def _lesson_attendance(session: ClientSession, attendance: dict):
-        lesson_id = attendance["Lesson"]["Id"]
-        absence_type = types.get(str(attendance["Type"]["Id"]), "unknown")
-
-        if lesson_id in lesson_cache:
-            return (lesson_cache[lesson_id], absence_type)
-
-        lesson_resp = await req(
-            session, f"{base_url}/gateway/api/2.0/Lessons/{lesson_id}"
+    async with ClientSession(
+        cookies=client._session.cookies, headers=client._session.headers
+    ) as session:
+        lesson_ids = list(lesson_ids)
+        lessons = await asyncio.gather(
+            *[req(session, f"{base_url}/gateway/api/2.0/Lessons/{lid}") for lid in lesson_ids]
         )
-        sub_id = lesson_resp["Lesson"]["Subject"]["Id"]
-
-        if sub_id in subject_cache:
-            subject_name = subject_cache[sub_id]
-        else:
-            sub_resp = await req(
-                session, f"{base_url}/gateway/api/2.0/Subjects/{sub_id}"
-            )
-            subject_name = sub_resp["Subject"]["Name"]
-            subject_cache[sub_id] = subject_name
-
-        lesson_cache[lesson_id] = subject_name
-        return (subject_name, absence_type)
-
-    async with ClientSession(cookies=cookies, headers=headers) as session:
-        results = await asyncio.gather(
-            *[_lesson_attendance(session, attendance) for attendance in attendances]
+        lesson_subject_ids = {
+            lid: resp["Lesson"]["Subject"]["Id"] for lid, resp in zip(lesson_ids, lessons)
+        }
+        subject_ids = sorted(set(lesson_subject_ids.values()))
+        subjects = await asyncio.gather(
+            *[req(session, f"{base_url}/gateway/api/2.0/Subjects/{sid}") for sid in subject_ids]
         )
+        subject_names = {
+            sid: resp["Subject"]["Name"] for sid, resp in zip(subject_ids, subjects)
+        }
 
-    counts = defaultdict(lambda: defaultdict(int))
-    for subject, absence in results:
-        counts[subject][absence] += 1
+    return {lid: subject_names[sid] for lid, sid in lesson_subject_ids.items()}
 
-    return {subject: dict(types) for subject, types in counts.items()}
+
+def get_subject_attendance(
+    client: Client,
+    semester: Optional[int] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+) -> Dict[str, Dict[str, int]]:
+    """
+    Counts gateway attendance records per subject.
+
+    Unlike the HTML attendance view, the gateway API also returns presences
+    ("ob"), so the counts give the full number of lessons per subject.
+
+    Args:
+        client (Client): The client object used to make the requests.
+        semester (Optional[int]): Only count records from this semester (1 or 2).
+        start (Optional[datetime]): Only count records on or after this date.
+        end (Optional[datetime]): Only count records on or before this date.
+
+    Returns:
+        Dict[str, Dict[str, int]]: subject name -> {symbol: count}, e.g.
+            {"Matematyka": {"ob": 24, "u": 5, "nb": 3}}. Symbols are the
+            short names from GATEWAY_ATTENDANCE_TYPES ("?" for unknown types).
+    """
+    client.refresh_oauth()
+    records = client.get(client.GATEWAY_API_ATTENDANCE).json()["Attendances"]
+    records = _filter_records(records, semester, start, end)
+    if not records:
+        return {}
+
+    lesson_subject = asyncio.run(
+        _resolve_lesson_subjects(client, {a["Lesson"]["Id"] for a in records})
+    )
+
+    counts: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for a in records:
+        subject = lesson_subject[a["Lesson"]["Id"]]
+        counts[subject][_gateway_symbol(a["Type"]["Id"])] += 1
+    return {subject: dict(symbols) for subject, symbols in counts.items()}
 
 
 def get_subject_frequency(
     client: Client,
-    attendances=None,
+    attendances: Optional[Dict[str, Dict[str, int]]] = None,
     start: Optional[datetime] = None,
     end: Optional[datetime] = None,
+    semester: Optional[int] = None,
 ) -> Dict[str, float]:
-    if not attendances:
-        attendances = asyncio.run(_get_subject_attendance(client, start, end))
-    frequency = {}
-    for sub in attendances:
-        attended = attendances[sub].get("ob", 0) + attendances[sub].get("sp", 0)
-        unattended = (
-            attendances[sub].get("nb", 0)
-            + attendances[sub].get("u", 0)
-            + attendances[sub].get("zw", 0)
+    """
+    Attendance percentage (0..100, rounded to 2 places) per subject.
+
+    Args:
+        client (Client): Used to fetch counts when `attendances` is not given.
+        attendances: Precomputed result of get_subject_attendance.
+        start, end, semester: Passed to get_subject_attendance.
+
+    Returns:
+        Dict[str, float]: subject name -> percentage of lessons attended
+            (PRESENT_SYMBOLS over PRESENT_SYMBOLS + ABSENT_SYMBOLS); 100.0
+            when a subject has no countable records.
+    """
+    if attendances is None:
+        attendances = get_subject_attendance(
+            client, semester=semester, start=start, end=end
         )
+    frequency = {}
+    for sub, symbols in attendances.items():
+        attended = sum(n for s, n in symbols.items() if s in PRESENT_SYMBOLS)
+        unattended = sum(n for s, n in symbols.items() if s in ABSENT_SYMBOLS)
         total = attended + unattended
         frequency[sub] = round(attended / total * 100, 2) if total > 0 else 100.0
     return frequency
@@ -242,16 +298,7 @@ def get_gateway_attendance(client: Client) -> List[Tuple[Tuple[str, str], str, s
         ValueError: If the OAuth token is missing.
         AuthorizationError: If there is an authorization error while accessing the API.
     """
-    types = {
-        "1": {"short": "nb", "name": "Nieobecność"},
-        "2": {"short": "sp", "name": "Spóźnienie"},
-        "3": {"short": "u", "name": "Nieobecność uspr."},
-        "4": {"short": "zw", "name": "Zwolnienie"},
-        "100": {"short": "ob", "name": "Obecność"},
-        "1266": {"short": "wy", "name": "Wycieczka"},
-        "2022": {"short": "k", "name": "Konkurs szkolny"},
-        "2829": {"short": "sz", "name": "Szkolenie"},
-    }
+    types = GATEWAY_ATTENDANCE_TYPES
     oauth = client.token.oauth
     if oauth == "":
         oauth = client.refresh_oauth()
@@ -294,12 +341,12 @@ def get_attendance_frequency(client: Client) -> Tuple[float, float, float]:
     attendance = get_gateway_attendance(client)
     first_semester = [a for a in attendance if a[2] == 1]
     second_semester = [a for a in attendance if a[2] == 2]
-    f_attended = len([a for a in first_semester if a[0][0] in ["wy", "ob", "sp"]])
-    s_attended = len([a for a in second_semester if a[0][0] in ["wy", "ob", "sp"]])
+    f_attended = len([a for a in first_semester if a[0][0] in PRESENT_SYMBOLS])
+    s_attended = len([a for a in second_semester if a[0][0] in PRESENT_SYMBOLS])
     f_freq = f_attended / len(first_semester) if len(first_semester) != 0 else 1
     s_freq = s_attended / len(second_semester) if len(second_semester) != 0 else 1
     overall_freq = (
-        len([a for a in attendance if a[0][0] in ["wy", "ob", "sp"]]) / len(attendance)
+        len([a for a in attendance if a[0][0] in PRESENT_SYMBOLS]) / len(attendance)
         if len(attendance) != 0
         else 1
     )
